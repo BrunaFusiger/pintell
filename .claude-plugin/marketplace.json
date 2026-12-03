@@ -7,7 +7,7 @@
       "name": "pintell",
       "source": "./claude-plugin",
       "description": "Pin comments on UI elements in the browser and send them, with element details and screenshots, to a Claude Code session.",
-      "version": "0.3.11"
+      "version": "0.3.12"
     }
   ]
 }

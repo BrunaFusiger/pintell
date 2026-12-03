@@ -1030,6 +1030,8 @@ onMounted(() => {
   window.addEventListener('resize', onResize)
   pinTimer = setInterval(updatePins, 500)
   ;(window as any).pintell = { open, close, toggle }
+  if (props.config.open)
+    open()
 })
 
 onBeforeUnmount(() => {

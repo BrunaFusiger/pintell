@@ -92,6 +92,8 @@ export interface ClientConfig {
   accent?: string
   background?: string
   shortcuts?: ShortcutOptions
+  /** Open the widget as soon as it mounts, with selection on. */
+  open?: boolean
 }
 
 export type NewComment = Pick<PintellComment, 'url' | 'path' | 'pageTitle' | 'viewport' | 'colorScheme' | 'element' | 'text'>

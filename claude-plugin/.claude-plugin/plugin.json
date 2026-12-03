@@ -1,6 +1,6 @@
 {
   "name": "pintell",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "Pin comments on your running frontend in the browser and send them to this Claude Code session, with element details and screenshots.",
   "author": { "name": "Bruna Fusiger", "url": "https://github.com/BrunaFusiger" },
   "homepage": "https://github.com/BrunaFusiger/pintell",

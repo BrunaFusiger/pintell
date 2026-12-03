@@ -4,14 +4,17 @@ import type { BridgeToBrowser, BrowserMessage, PintellComment, SessionInfo, Wake
 import type { SessionRecord } from './registry'
 import { timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, watch } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pipeline } from 'node:stream'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
-import { PROTOCOL, VERSION } from '../shared/constants'
+import { BRIDGE_FEATURES, PROTOCOL, VERSION } from '../shared/constants'
 import { port, screenshotsDir, sessionsDir } from './paths'
 import { listSessions, toSessionInfo } from './registry'
+import { allowedOrigin } from './origins'
 import { addComment, adoptDrafts, deleteComment, isScreenshotName, moveDrafts, readComments, readSettings, updateComments, writeSettings } from './store'
 import { getToken } from './token'
 import { wakeText, wakeViaSocket } from './wake'
@@ -29,7 +32,6 @@ interface Client {
 }
 
 const IDLE_EXIT_MS = 10 * 60 * 1000
-const LOCAL_HOSTS = /^(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|[\w.-]+\.(?:localhost|local|test))$/
 
 function safeEqual(a: string, b: string) {
   const left = Buffer.from(a)
@@ -37,18 +39,20 @@ function safeEqual(a: string, b: string) {
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
-function allowedOrigin(origin: string | undefined) {
-  if (!origin)
-    return true
-  const extra = (process.env.PINTELL_ALLOWED_ORIGINS ?? '').split(',').map(item => item.trim()).filter(Boolean)
-  if (extra.includes(origin))
-    return true
-  try {
-    return LOCAL_HOSTS.test(new URL(origin).hostname)
+// The widget bundle, for pages that load it from the bridge (the bookmarklet). It sits next to the
+// npm package's cli.mjs, and in web/ next to the Claude Code plugin's bundle.
+const here = dirname(fileURLToPath(import.meta.url))
+const WIDGET_DIRS = [join(here, 'web'), here]
+
+function widgetFile(name: string) {
+  if (!/^[\w-]+\.js(?:\.map)?$/.test(name))
+    return null
+  for (const dir of WIDGET_DIRS) {
+    const file = join(dir, name)
+    if (existsSync(file))
+      return file
   }
-  catch {
-    return false
-  }
+  return null
 }
 
 function requestToken(request: IncomingMessage, url: URL) {
@@ -258,7 +262,27 @@ export async function startBridge() {
     }
     if (url.pathname === '/health') {
       response.setHeader('content-type', 'application/json')
-      response.end(JSON.stringify({ name: 'pintell', version: VERSION, protocol: PROTOCOL }))
+      response.end(JSON.stringify({ name: 'pintell', version: VERSION, protocol: PROTOCOL, pid: process.pid, features: Object.values(BRIDGE_FEATURES) }))
+      return
+    }
+    const widget = url.pathname.match(/^\/web\/([^/]+)$/)
+    if (widget) {
+      // Only pages load the widget, and a page's script request always carries its origin.
+      if (!origin || !allowedOrigin(origin)) {
+        response.statusCode = 403
+        response.end()
+        return
+      }
+      const file = widgetFile(widget[1])
+      const body = file ? await readFile(file).catch(() => null) : null
+      if (!body) {
+        response.statusCode = 404
+        response.end()
+        return
+      }
+      response.setHeader('content-type', file!.endsWith('.map') ? 'application/json' : 'text/javascript; charset=utf-8')
+      response.setHeader('cache-control', 'no-cache')
+      response.end(body)
       return
     }
     if (!safeEqual(requestToken(request, url), token) || !allowedOrigin(origin)) {

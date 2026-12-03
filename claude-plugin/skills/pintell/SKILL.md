@@ -9,7 +9,7 @@ Pintell lets the user pin comments on elements of their running app in the brows
 
 ## Open the widget
 
-When the user asks to open Pintell or the comment tool, call `pintell_open`. It opens the widget in every browser tab running the app in dev mode, with this session pre-selected. If no tab is connected, tell the user to open their app in dev mode, and check the install steps below.
+When the user asks to open Pintell or the comment tool, call `pintell_open`. It opens the widget in every browser tab running the app in dev mode, with this session pre-selected. If no tab is connected, tell the user to open their app in dev mode (and click their Pintell bookmarklet if the app doesn't include Pintell), and check the install steps below.
 
 Shortcuts in the app:
 - ⌘ + C, then F (Ctrl on Windows and Linux) opens Pintell with element selection already on, or closes it
@@ -45,3 +45,5 @@ Pintell needs the `pintell` npm package in the app, as a dev dependency:
 - Vite with Vue or React: `import pintell from 'pintell/vite'` and add `pintell()` to `plugins`
 - Nuxt: add `'pintell/nuxt'` to `modules`
 - Next.js or other React setups: render `<Pintell />` from `pintell/react` and set `NEXT_PUBLIC_PINTELL_TOKEN` to the output of `npx pintell token`
+
+If the user doesn't want to change the app, run `npx pintell bookmarklet` (add `--root <app folder>` to pre-select this session) and tell them to save the printed line as a bookmark's URL, then click it on the app's local page. Don't paste the line anywhere else: it contains their token.
