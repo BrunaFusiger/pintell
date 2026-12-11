@@ -4,6 +4,7 @@ import { dirname, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { DATA_DIR } from '../shared/constants'
 import { ensureBridge, notifyBridge } from './ensure-bridge'
+import { projectDataDir } from './paths'
 import { findClaudePid, listSessions, readSession, removeSession, startedWithChannel, writeSession } from './registry'
 import { deleteSessionData, listSessionFolders, parkDrafts, readComments, readSettings } from './store'
 import { getToken } from './token'
@@ -93,8 +94,10 @@ export async function runHook(name: string, cliPath: string) {
       socket: process.env.CLAUDE_CODE_MESSAGING_SOCKET ?? null,
       socketToken: process.env.CLAUDE_CODE_MESSAGING_TOKEN ?? null,
     })
-    ignoreDataDir(cwd)
-    await sweepOrphans(cwd)
+    if (existsSync(cwd)) {
+      ignoreDataDir(cwd)
+      await sweepOrphans(cwd)
+    }
     await ensureBridge(cliPath)
     await notifyBridge(getToken())
     return
@@ -124,10 +127,12 @@ export async function runHook(name: string, cliPath: string) {
   if (name === 'session-end') {
     const record = await readSession(input.session_id)
     const projectDir = record?.cwd ?? cwd
-    const settings = await readSettings(projectDir)
-    await parkDrafts(projectDir, input.session_id)
-    if (settings.deleteOnSessionEnd)
-      await deleteSessionData(projectDir, input.session_id)
+    if (existsSync(projectDir) && existsSync(projectDataDir(projectDir))) {
+      const settings = await readSettings(projectDir)
+      await parkDrafts(projectDir, input.session_id)
+      if (settings.deleteOnSessionEnd)
+        await deleteSessionData(projectDir, input.session_id)
+    }
     await removeSession(input.session_id)
     await notifyBridge(getToken())
   }

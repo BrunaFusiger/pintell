@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 
 const STALE_LOCK_MS = 10_000
 const queues = new Map<string, Promise<unknown>>()
@@ -30,13 +30,37 @@ async function acquire(path: string) {
       return () => rm(lock, { recursive: true, force: true })
     }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        await mkdir(dirname(lock), { recursive: true, mode: 0o700 })
+        continue
+      }
+      if (code !== 'EEXIST')
         throw error
       const age = await stat(lock).then(info => Date.now() - info.mtimeMs).catch(() => 0)
       if (age > STALE_LOCK_MS)
         await rm(lock, { recursive: true, force: true })
       await new Promise(resolve => setTimeout(resolve, Math.min(10 + attempt * 5, 50)))
     }
+  }
+}
+
+/**
+ * Removes empty directories walking up from `dir`, stopping before `stopAt`.
+ * Uses `rmdir`, so any directory that still has files, subfolders or locks is left alone.
+ */
+export async function pruneEmptyDirs(dir: string, stopAt: string) {
+  const root = resolve(stopAt)
+  let current = resolve(dir)
+  while (current !== root && current !== dirname(current)) {
+    try {
+      await rmdir(current)
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        break
+    }
+    current = dirname(current)
   }
 }
 
