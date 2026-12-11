@@ -106,3 +106,75 @@ test('starting Claude in a subfolder ignores .pintell without creating stray fol
   expect(existsSync(join(sub, 'var'))).toBe(false)
   rmSync(repo, { recursive: true, force: true })
 })
+
+test('a session that never receives comments never creates .pintell or resurrects a deleted folder', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pintell-unused-'))
+  hook('session-start', { session_id: 'unused-1', cwd: dir }, a.pid!)
+  hook('prompt', { session_id: 'unused-1', cwd: dir, prompt: 'hello' }, a.pid!)
+  expect(existsSync(join(dir, '.pintell'))).toBe(false)
+
+  // Subscribing from a browser tab with nothing in unsent also creates nothing
+  const token = readFileSync(join(home, 'token'), 'utf8').trim()
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?token=${token}`, { headers: { origin: 'http://localhost:3000' } } as any)
+  const inbox: any[] = []
+  ws.onmessage = e => inbox.push(JSON.parse(String(e.data)))
+  await new Promise(r => (ws.onopen = r))
+  ws.send(JSON.stringify({ type: 'hello', role: 'browser' }))
+  for (let i = 0; i < 100 && !inbox.some(m => m.type === 'sessions'); i++)
+    await new Promise(r => setTimeout(r, 20))
+  ws.send(JSON.stringify({ type: 'subscribe', sessionId: 'unused-1' }))
+  for (let i = 0; i < 100 && !inbox.some(m => m.type === 'comments' && m.sessionId === 'unused-1'); i++)
+    await new Promise(r => setTimeout(r, 20))
+  ws.close()
+  expect(existsSync(join(dir, '.pintell'))).toBe(false)
+
+  hook('session-end', { session_id: 'unused-1', cwd: dir, reason: 'prompt_input_exit' }, a.pid!)
+  expect(existsSync(join(dir, '.pintell'))).toBe(false)
+
+  // Ending a session whose project directory was deleted does not recreate it
+  hook('session-start', { session_id: 'deleted-1', cwd: dir }, a.pid!)
+  rmSync(dir, { recursive: true, force: true })
+  expect(existsSync(dir)).toBe(false)
+  hook('session-end', { session_id: 'deleted-1', cwd: dir, reason: 'prompt_input_exit' }, a.pid!)
+  expect(existsSync(dir)).toBe(false)
+}, 15_000)
+
+test('prunes .pintell and unsent once drafts are adopted and the session ends', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pintell-prune-'))
+  try {
+    hook('session-start', { session_id: 'p1', cwd: dir }, a.pid!)
+    const token = readFileSync(join(home, 'token'), 'utf8').trim()
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?token=${token}`, { headers: { origin: 'http://localhost:3000' } } as any)
+    const inbox: any[] = []
+    ws.onmessage = e => inbox.push(JSON.parse(String(e.data)))
+    await new Promise(r => (ws.onopen = r))
+    const until = async (fn: (m: any) => boolean) => { for (let i = 0; i < 100; i++) { const hit = inbox.find(fn); if (hit) return hit; await new Promise(r => setTimeout(r, 30)) } throw new Error('timeout') }
+    ws.send(JSON.stringify({ type: 'hello', role: 'browser' }))
+    await until(m => m.type === 'sessions' && m.sessions.some((s: any) => s.id === 'p1'))
+    ws.send(JSON.stringify({ type: 'subscribe', sessionId: 'p1' }))
+    ws.send(JSON.stringify({ type: 'add', sessionId: 'p1', comment: comment('temp draft') }))
+    await until(m => m.type === 'comments' && m.sessionId === 'p1' && m.comments.length === 1)
+
+    // Ending parks the draft into unsent and removes p1
+    hook('session-end', { session_id: 'p1', cwd: dir, reason: 'prompt_input_exit' }, a.pid!)
+    expect(existsSync(join(dir, '.pintell', 'p1'))).toBe(false)
+    expect(existsSync(join(dir, '.pintell', 'unsent', 'comments.json'))).toBe(true)
+
+    // Starting p2 and subscribing adopts the draft and cleans up unsent
+    hook('session-start', { session_id: 'p2', cwd: dir }, b.pid!)
+    inbox.length = 0
+    ws.send(JSON.stringify({ type: 'subscribe', sessionId: 'p2' }))
+    const adopted = await until(m => m.type === 'comments' && m.sessionId === 'p2' && m.comments.length === 1)
+    expect(existsSync(join(dir, '.pintell', 'unsent'))).toBe(false)
+
+    // Deleting the draft and ending p2 removes .pintell completely
+    ws.send(JSON.stringify({ type: 'delete', sessionId: 'p2', id: adopted.comments[0].id }))
+    await until(m => m.type === 'comments' && m.sessionId === 'p2' && m.comments.length === 0)
+    ws.close()
+    hook('session-end', { session_id: 'p2', cwd: dir, reason: 'prompt_input_exit' }, b.pid!)
+    expect(existsSync(join(dir, '.pintell'))).toBe(false)
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 20_000)

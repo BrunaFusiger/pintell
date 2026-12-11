@@ -1,8 +1,9 @@
 import type { NewComment, PintellLayout, PintellComment, PintellSettings } from '../shared/types'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { readJson, withLock, writeJson } from './fs-utils'
+import { pruneEmptyDirs, readJson, withLock, writeJson } from './fs-utils'
 import { projectDataDir, screenshotsDir, sessionDataDir } from './paths'
 
 export const defaultSettings: PintellSettings = {
@@ -86,7 +87,9 @@ export async function readSettings(cwd: string): Promise<PintellSettings> {
   return { ...defaultSettings, ...await readJson<Partial<PintellSettings>>(settingsFile(cwd), {}) }
 }
 
-export function writeSettings(cwd: string, patch: Partial<PintellSettings>) {
+export async function writeSettings(cwd: string, patch: Partial<PintellSettings>) {
+  if (!existsSync(cwd))
+    return readSettings(cwd)
   return withLock([settingsFile(cwd)], async () => {
     const next = { ...await readSettings(cwd) }
     for (const key of Object.keys(defaultSettings) as (keyof PintellSettings)[]) {
@@ -117,6 +120,8 @@ async function saveShot(cwd: string, sessionId: string, name: string, dataUrl: s
 }
 
 export async function addComment(cwd: string, sessionId: string, input: NewComment, shots: { element?: string, viewport?: string } = {}) {
+  if (!existsSync(cwd))
+    throw new Error('The session folder no longer exists.')
   const id = randomUUID().slice(0, 8)
   const now = new Date().toISOString()
   const comment: PintellComment = {
@@ -146,11 +151,17 @@ export async function addComment(cwd: string, sessionId: string, input: NewComme
   return comment
 }
 
-export function updateComments(cwd: string, sessionId: string, change: (comments: PintellComment[]) => PintellComment[] | void) {
+export async function updateComments(cwd: string, sessionId: string, change: (comments: PintellComment[]) => PintellComment[] | void) {
+  if (!existsSync(commentsFile(cwd, sessionId))) {
+    const empty: PintellComment[] = []
+    return change(empty) ?? empty
+  }
   return withLock([commentsFile(cwd, sessionId)], async () => {
     const comments = await readComments(cwd, sessionId)
+    const before = JSON.stringify(comments)
     const next = change(comments) ?? comments
-    await writeComments(cwd, sessionId, next)
+    if (JSON.stringify(next) !== before)
+      await writeComments(cwd, sessionId, next)
     return next
   })
 }
@@ -162,12 +173,15 @@ async function removeShots(cwd: string, sessionId: string, comment: PintellComme
   }
 }
 
-export function deleteComment(cwd: string, sessionId: string, id: string) {
+export async function deleteComment(cwd: string, sessionId: string, id: string) {
+  if (!existsSync(commentsFile(cwd, sessionId)))
+    return
   return withLock([commentsFile(cwd, sessionId)], async () => {
     const comments = await readComments(cwd, sessionId)
     const target = comments.find(comment => comment.id === id)
-    if (target)
-      await removeShots(cwd, sessionId, target)
+    if (!target)
+      return
+    await removeShots(cwd, sessionId, target)
     await writeComments(cwd, sessionId, comments.filter(comment => comment.id !== id))
   })
 }
@@ -190,8 +204,13 @@ async function moveFile(from: string, to: string) {
 /**
  * Moves the unsent comments, with their screenshots, from one session's folder to another's.
  */
-export function moveDrafts(fromCwd: string, from: string, toCwd: string, to: string) {
-  return withLock([commentsFile(fromCwd, from), commentsFile(toCwd, to)], async () => {
+export async function moveDrafts(fromCwd: string, from: string, toCwd: string, to: string) {
+  if (!existsSync(commentsFile(fromCwd, from)) || !existsSync(toCwd))
+    return
+  const peek = await readComments(fromCwd, from)
+  if (!peek.some(comment => comment.status === 'draft'))
+    return
+  await withLock([commentsFile(fromCwd, from), commentsFile(toCwd, to)], async () => {
     const source = await readComments(fromCwd, from)
     const drafts = source.filter(comment => comment.status === 'draft')
     if (!drafts.length)
@@ -207,8 +226,14 @@ export function moveDrafts(fromCwd: string, from: string, toCwd: string, to: str
     }
     const target = await readComments(toCwd, to)
     await writeComments(toCwd, to, [...target, ...drafts])
-    await writeComments(fromCwd, from, source.filter(comment => comment.status !== 'draft'))
+    const remaining = source.filter(comment => comment.status !== 'draft')
+    if (from === UNSENT && !remaining.length)
+      await rm(sessionDataDir(fromCwd, from), { recursive: true, force: true })
+    else
+      await writeComments(fromCwd, from, remaining)
   })
+  await pruneEmptyDirs(sessionDataDir(fromCwd, from), fromCwd)
+  await pruneEmptyDirs(sessionDataDir(toCwd, to), toCwd)
 }
 
 /**
@@ -225,8 +250,14 @@ export async function adoptDrafts(cwd: string, sessionId: string) {
   await moveDrafts(cwd, UNSENT, cwd, sessionId)
 }
 
-export function deleteSessionData(cwd: string, sessionId: string) {
-  return withLock([commentsFile(cwd, sessionId)], () => rm(sessionDataDir(cwd, sessionId), { recursive: true, force: true }))
+export async function deleteSessionData(cwd: string, sessionId: string) {
+  if (!existsSync(sessionDataDir(cwd, sessionId))) {
+    if (existsSync(projectDataDir(cwd)))
+      await pruneEmptyDirs(projectDataDir(cwd), cwd)
+    return
+  }
+  await withLock([commentsFile(cwd, sessionId)], () => rm(sessionDataDir(cwd, sessionId), { recursive: true, force: true }))
+  await pruneEmptyDirs(sessionDataDir(cwd, sessionId), cwd)
 }
 
 export async function listSessionFolders(cwd: string) {
